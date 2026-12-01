@@ -5,8 +5,6 @@ import { getDismissedCalendarEventIds, dismissCalendarEventId } from "@/lib/db";
 import { getFirebaseAuth } from "@/lib/firebase";
 import type { CalendarEvent, ProjectTask } from "@/types/scheduler";
 
-const SESSION_KEY = "calendarInbox_fetched";
-
 interface UseCalendarInboxResult {
   pendingEvents: CalendarEvent[];
   isLoading: boolean;
@@ -20,8 +18,7 @@ export function useCalendarInbox(tasks: ProjectTask[], userId: string): UseCalen
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
   const [isLoading, setIsLoading] = useState(false);
 
-  const fetchEvents = useCallback(async (force = false) => {
-    if (!force && sessionStorage.getItem(SESSION_KEY)) return;
+  const fetchEvents = useCallback(async () => {
     setIsLoading(true);
     try {
       const user = getFirebaseAuth().currentUser;
@@ -37,7 +34,6 @@ export function useCalendarInbox(tasks: ProjectTask[], userId: string): UseCalen
         setAllEvents(eventsRes.events);
       }
       setDismissedIds(new Set(dismissed));
-      sessionStorage.setItem(SESSION_KEY, "1");
     } catch (err) {
       console.error("[useCalendarInbox] fetch error:", err);
     } finally {
@@ -65,8 +61,7 @@ export function useCalendarInbox(tasks: ProjectTask[], userId: string): UseCalen
   );
 
   const refetch = useCallback(() => {
-    sessionStorage.removeItem(SESSION_KEY);
-    void fetchEvents(true);
+    void fetchEvents();
   }, [fetchEvents]);
 
   return { pendingEvents, isLoading, dismissEvent, refetch };

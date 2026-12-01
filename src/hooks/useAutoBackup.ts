@@ -5,7 +5,10 @@ import { useEffect, useRef } from "react";
 import type { ChangelogEntry, Project, ProjectTask } from "@/types/scheduler";
 import { buildCsvContent, downloadCsv } from "@/lib/csvExport";
 
-const LAST_BACKUP_KEY = "tpc-last-backup-date";
+/** ISO timestamp of the last backup download. */
+const LAST_BACKUP_AT_KEY = "tpc-last-backup-at";
+/** Older builds stored only the date (YYYY-MM-DD). */
+const LEGACY_LAST_BACKUP_DATE_KEY = "tpc-last-backup-date";
 
 /** End-of-day hour (24h) at which the automatic backup fires if the app is open. */
 const EOD_HOUR = 23;
@@ -15,7 +18,15 @@ function runBackup(projects: Project[], tasks: ProjectTask[]): void {
   const csv = buildCsvContent(projects, tasks);
   const filename = `TPC Project Tracker ${today}.csv`;
   downloadCsv(csv, filename);
-  localStorage.setItem(LAST_BACKUP_KEY, today);
+  localStorage.setItem(LAST_BACKUP_AT_KEY, new Date().toISOString());
+}
+
+/** Millis of the last backup, or 0. A legacy date-only value counts from that day's start. */
+function lastBackupMs(): number {
+  const at = localStorage.getItem(LAST_BACKUP_AT_KEY);
+  if (at) return dayjs(at).valueOf() || 0;
+  const legacy = localStorage.getItem(LEGACY_LAST_BACKUP_DATE_KEY);
+  return legacy ? dayjs(legacy).startOf("day").valueOf() || 0 : 0;
 }
 
 /**
@@ -26,8 +37,8 @@ function runBackup(projects: Project[], tasks: ProjectTask[]): void {
  *  2. At 11 PM — if changes occurred today and no backup was made yet, the
  *     download fires while the app is still open.
  *
- * "Changes" are detected by checking whether any changelog entry's local date
- * is more recent than the last recorded backup date stored in localStorage.
+ * "Changes" are changelog entries newer than the last backup's timestamp, so
+ * edits made later on the same day as a backup are still picked up.
  */
 export function useAutoBackup(
   projects: Project[],
@@ -53,18 +64,18 @@ export function useAutoBackup(
     if (!authReady || changelog.length === 0 || hasCheckedMissedRef.current) return;
     hasCheckedMissedRef.current = true;
 
-    const today = dayjs().format("YYYY-MM-DD");
-    const lastBackup = localStorage.getItem(LAST_BACKUP_KEY) ?? "";
+    const startOfToday = dayjs().startOf("day").valueOf();
+    const lastBackup = lastBackupMs();
 
-    // Determine the latest local date that has a changelog entry.
-    let mostRecentChangeDate = "";
+    // Latest change on a previous day.
+    let latestEarlierChange = 0;
     for (const entry of changelog) {
-      const d = dayjs(entry.timestamp).format("YYYY-MM-DD");
-      if (d > mostRecentChangeDate) mostRecentChangeDate = d;
+      const ms = dayjs(entry.timestamp).valueOf();
+      if (ms < startOfToday && ms > latestEarlierChange) latestEarlierChange = ms;
     }
 
-    // Only trigger for *previous* days that weren't backed up.
-    if (mostRecentChangeDate && mostRecentChangeDate < today && mostRecentChangeDate > lastBackup) {
+    // Back up if a previous day has changes made after the last backup.
+    if (latestEarlierChange > lastBackup) {
       runBackup(projects, tasks);
     }
   }, [authReady, changelog, projects, tasks]);
@@ -77,17 +88,15 @@ export function useAutoBackup(
 
     const checkEndOfDay = () => {
       const now = dayjs();
-      const today = now.format("YYYY-MM-DD");
-
       if (now.hour() < EOD_HOUR) return;
 
-      const lastBackup = localStorage.getItem(LAST_BACKUP_KEY) ?? "";
-      if (lastBackup >= today) return;
-
-      const todayHasChanges = changelogRef.current.some(
-        (e) => dayjs(e.timestamp).format("YYYY-MM-DD") === today,
-      );
-      if (!todayHasChanges) return;
+      const lastBackup = lastBackupMs();
+      const startOfToday = now.startOf("day").valueOf();
+      const unsavedChangesToday = changelogRef.current.some((e) => {
+        const ms = dayjs(e.timestamp).valueOf();
+        return ms >= startOfToday && ms > lastBackup;
+      });
+      if (!unsavedChangesToday) return;
 
       runBackup(projectsRef.current, tasksRef.current);
     };

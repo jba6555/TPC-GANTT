@@ -306,12 +306,10 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
         ce = maxDate.add(1, "month").endOf("month");
         break;
       case "6month":
-        cs = minDate.subtract(1, "month").startOf("month");
-        ce = maxDate.add(1, "month").endOf("month");
-        break;
       case "year":
-        cs = minDate.subtract(1, "month").startOf("month");
-        ce = maxDate.add(1, "month").endOf("month");
+        // Start on a week boundary so bars, the today line and the weekly grid share one origin.
+        cs = minDate.subtract(1, "month").startOf("month").startOf("week");
+        ce = maxDate.add(1, "month").endOf("month").startOf("day");
         break;
     }
 
@@ -331,22 +329,25 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
         d = d.add(1, "day");
       }
     } else {
-      let d = cs.startOf("week");
-      while (d.isBefore(ce) || d.isSame(ce, "day")) {
-        const weekEnd = d.add(6, "day");
-        const eff = weekEnd.isAfter(ce) ? ce : weekEnd;
+      // One column per week, split where a month ends so month/year headers line up exactly.
+      let d = cs;
+      while (!d.isAfter(ce, "day")) {
+        const weekEnd = d.startOf("week").add(6, "day");
+        const monthEnd = d.endOf("month").startOf("day");
+        let eff = weekEnd.isBefore(monthEnd) ? weekEnd : monthEnd;
+        if (eff.isAfter(ce)) eff = ce;
         const n = eff.diff(d, "day") + 1;
-        const weekLabel = zoom === "6month" ? d.format("D") : "";
+        const startsWeek = d.isSame(d.startOf("week"), "day");
         cols.push({
-          key: d.format("YYYY-[W]ww"),
-          label: weekLabel,
+          key: d.format("YYYY-MM-DD"),
+          label: zoom === "6month" && startsWeek ? d.format("D") : "",
           widthPx: n * ppd,
           monthKey: d.format("YYYY-MM"),
           monthLabel: d.format("MMM"),
           yearKey: d.format("YYYY"),
           yearLabel: d.format("YYYY"),
         });
-        d = d.add(1, "week");
+        d = eff.add(1, "day");
       }
     }
 
@@ -486,6 +487,26 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
       void allDescendants; // suppress unused warning
     }
 
+    // The live preview writes style.left/width straight onto the DOM. React only rewrites a
+    // style when its own value changes, so put the original values back whenever the drag
+    // does not end in a saved change.
+    const originalStyles = new Map<string, { left: string; width: string }>();
+    if (viewportRef.current) {
+      for (const id of [task.id, ...dependentBaseLeft.keys()]) {
+        const el = viewportRef.current.querySelector(`[data-task-id="${id}"]`) as HTMLElement | null;
+        if (el) originalStyles.set(id, { left: el.style.left, width: el.style.width });
+      }
+    }
+    const restoreBars = () => {
+      if (!viewportRef.current) return;
+      for (const [id, s] of originalStyles.entries()) {
+        const el = viewportRef.current.querySelector(`[data-task-id="${id}"]`) as HTMLElement | null;
+        if (!el) continue;
+        el.style.left = s.left;
+        el.style.width = s.width;
+      }
+    };
+
     let hasDragged = false;
 
     const onMove = (moveEvent: PointerEvent) => {
@@ -493,6 +514,8 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
         hasDragged = true;
         dragOccurredRef.current = true;
       }
+      // No preview until it is a real drag, so a jiggly click never moves bars.
+      if (!hasDragged) return;
       if (!viewportRef.current) return;
       const deltaX = moveEvent.clientX - startX;
       const dayDelta = Math.round(deltaX / pxPerDay);
@@ -561,13 +584,19 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
 
-      if (mode === "move" && !hasDragged) {
-        openTaskEditor(task);
+      if (!hasDragged) {
+        restoreBars();
+        if (mode === "move") openTaskEditor(task);
         return;
       }
 
       const nextStartStr = nextStart.format("YYYY-MM-DD");
       const nextDueStr = nextDue.format("YYYY-MM-DD");
+      // Dropped back where it started: nothing to save or log.
+      if (nextStartStr === originalStart.format("YYYY-MM-DD") && nextDueStr === originalDue.format("YYYY-MM-DD")) {
+        restoreBars();
+        return;
+      }
       setPending(task.id);
       setTimelineSaveError(null);
       // Only save the parent; the server will recompute all dependents via
@@ -575,6 +604,7 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
       // dependent bars to their exact final positions.
       void onUpdateTaskDates(task.id, nextStartStr, nextDueStr)
         .catch((e) => {
+          restoreBars();
           const msg = e instanceof Error ? e.message : String(e);
           setTimelineSaveError(msg);
         })
@@ -582,6 +612,7 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
     };
 
     const onCancel = () => {
+      restoreBars();
       setDragTaskId(null);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
@@ -653,7 +684,8 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
     });
   }
 
-  const sortedProjects = useMemo(() => {
+  // Recomputed every render (small list) so filter changes re-sort too.
+  const sortedProjects = (() => {
     const todayKey = dayjs().format("YYYY-MM-DD");
 
     const withKey = projects.map((project) => {
@@ -707,7 +739,7 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
     });
 
     return withKey.map((entry) => entry.project);
-  }, [projects, tasksByProject]);
+  })();
 
   type TaskTreeNode = { task: ProjectTask; children: TaskTreeNode[]; depth: number };
 
@@ -1257,6 +1289,7 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
                               >
                                 <div
                                   onPointerDown={(e) => handlePointerDown(e, task, "resizeStart")}
+                                  onClick={(e) => e.stopPropagation()}
                                   className="h-full w-2 shrink-0 cursor-ew-resize rounded-l"
                                   style={{ backgroundColor: "rgba(0,0,0,0.15)" }}
                                 />
@@ -1276,6 +1309,7 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
                                 </div>
                                 <div
                                   onPointerDown={(e) => handlePointerDown(e, task, "resizeEnd")}
+                                  onClick={(e) => e.stopPropagation()}
                                   className="h-full w-2 shrink-0 cursor-ew-resize rounded-r"
                                   style={{ backgroundColor: "rgba(0,0,0,0.15)" }}
                                 />

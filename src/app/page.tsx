@@ -393,7 +393,14 @@ export default function Home() {
   useEffect(() => {
     if (!calendarAutoOpenedRef.current && pendingEvents.length > 0) {
       calendarAutoOpenedRef.current = true;
-      setCalendarInboxOpen(true);
+      let alreadyOpened = false;
+      try {
+        alreadyOpened = sessionStorage.getItem("calendarInbox_autoOpened") === "1";
+        sessionStorage.setItem("calendarInbox_autoOpened", "1");
+      } catch {
+        // Storage blocked: fall back to once per page load.
+      }
+      if (!alreadyOpened) setCalendarInboxOpen(true);
     }
   }, [pendingEvents.length]);
 
