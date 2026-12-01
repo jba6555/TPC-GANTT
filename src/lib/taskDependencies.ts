@@ -73,8 +73,13 @@ export function computeDependentDates(tasks: ProjectTask[], rootTaskId: string):
   const directChildren = childrenByParent.get(rootTaskId) ?? [];
   queue.push(...directChildren);
 
+  // Guards against bad data with a dependency cycle, which would otherwise loop forever.
+  const visited = new Set<string>([rootTaskId]);
+
   while (queue.length > 0) {
     const taskId = queue.shift()!;
+    if (visited.has(taskId)) continue;
+    visited.add(taskId);
     const task = byId.get(taskId);
     if (!task || !task.dependency) continue;
 

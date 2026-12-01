@@ -21,6 +21,7 @@ import {
   revertChange,
   saveAllowedUsers,
   saveAssignedOptions,
+  setTaskDependencies,
   subscribeToProjects,
   subscribeToAllTasks,
   probeFirestoreServerRead,
@@ -39,6 +40,7 @@ import type {
   ProjectInput,
   ProjectTask,
   AssignedTo,
+  TaskDependency,
   TaskType,
 } from "@/types/scheduler";
 import { DEFAULT_ASSIGNED_OPTIONS } from "@/types/scheduler";
@@ -598,6 +600,7 @@ export default function Home() {
       projectId: t?.projectId,
       taskTitle: t?.title,
       projectName,
+      task: t,
     });
   }
 
@@ -619,14 +622,32 @@ export default function Home() {
     let createdTasks = 0;
     const projectIdByKey = new Map<string, string>();
     const taskCountByProjectId = new Map<string, number>();
+    const projectKeyOf = (row: BulkImportCsvRow) =>
+      [row.projectName.trim(), row.address?.trim() ?? "", row.contractStart ?? "", row.contractEnd ?? ""].join("|");
+
+    // Check every depends_on points at a task in the same project before writing anything.
+    const titlesByProjectKey = new Map<string, Set<string>>();
+    for (const row of rows) {
+      if (!row.taskTitle?.trim()) continue;
+      const k = projectKeyOf(row);
+      if (!titlesByProjectKey.has(k)) titlesByProjectKey.set(k, new Set());
+      titlesByProjectKey.get(k)!.add(row.taskTitle.trim());
+    }
+    for (const row of rows) {
+      if (!row.dependsOn) continue;
+      if (!titlesByProjectKey.get(projectKeyOf(row))?.has(row.dependsOn.taskTitle)) {
+        throw new Error(
+          `Task "${row.taskTitle}" depends on "${row.dependsOn.taskTitle}", which is not a task in project "${row.projectName}".`,
+        );
+      }
+    }
+
+    // projectKey|title -> new task id (first match wins when titles repeat)
+    const taskIdByProjectTitle = new Map<string, string>();
+    const pendingLinks: { taskId: string; projectKey: string; dependsOn: NonNullable<BulkImportCsvRow["dependsOn"]> }[] = [];
 
     for (const row of rows) {
-      const key = [
-        row.projectName.trim(),
-        row.address?.trim() ?? "",
-        row.contractStart ?? "",
-        row.contractEnd ?? "",
-      ].join("|");
+      const key = projectKeyOf(row);
 
       let projectId = projectIdByKey.get(key);
       if (!projectId) {
@@ -661,11 +682,13 @@ export default function Home() {
       const assignedTo: AssignedTo[] | undefined = row.assignedTo && row.assignedTo.length > 0 ? row.assignedTo : undefined;
       const sortOrder = taskCountByProjectId.get(projectId) ?? 0;
       const projectName = row.projectName.trim();
-      await createTask(
+      const title = row.taskTitle.trim();
+      const taskId = await createTask(
         projectId,
         {
-          title: row.taskTitle.trim(),
+          title,
           type: taskType,
+          milestoneImportance: taskType === "milestone" ? row.milestoneImportance : undefined,
           startDate,
           dueDate,
           notes: row.taskNotes?.trim() || undefined,
@@ -673,10 +696,25 @@ export default function Home() {
         },
         sortOrder,
         { ...actor, projectName },
+        row.status,
       );
+      const titleKey = `${key}|${title}`;
+      if (!taskIdByProjectTitle.has(titleKey)) taskIdByProjectTitle.set(titleKey, taskId);
+      if (row.dependsOn) pendingLinks.push({ taskId, projectKey: key, dependsOn: row.dependsOn });
       taskCountByProjectId.set(projectId, sortOrder + 1);
       createdTasks += 1;
     }
+
+    const links: { taskId: string; dependency: TaskDependency }[] = [];
+    for (const link of pendingLinks) {
+      const parentId = taskIdByProjectTitle.get(`${link.projectKey}|${link.dependsOn.taskTitle}`);
+      if (!parentId || parentId === link.taskId) continue;
+      links.push({
+        taskId: link.taskId,
+        dependency: { dependsOnTaskId: parentId, type: link.dependsOn.type, offsetDays: link.dependsOn.offsetDays },
+      });
+    }
+    if (links.length > 0) await setTaskDependencies(links);
 
     return { createdProjects, createdTasks };
   }

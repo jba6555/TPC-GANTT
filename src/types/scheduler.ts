@@ -105,6 +105,9 @@ export interface BulkImportCsvRow {
   taskNotes?: string;
   assignedTo?: AssignedTo[];
   milestoneImportance?: MilestoneImportance;
+  status?: ProjectTask["status"];
+  /** Parent task, matched by title within the same project after all rows are created. */
+  dependsOn?: { taskTitle: string; type: TaskDependencyType; offsetDays: number };
 }
 
 export type ChangeAction =

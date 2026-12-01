@@ -353,11 +353,12 @@ export async function createTask(
   input: TaskInput,
   sortOrder: number,
   actor?: { userId: string; userEmail: string; projectName?: string },
+  status: ProjectTask["status"] = "not_started",
 ) {
   const docRef = await addDoc(tasksCollectionRef(), {
     ...input,
     projectId,
-    status: "not_started",
+    status,
     sortOrder,
     updatedAt: serverTimestamp(),
   });
@@ -375,6 +376,18 @@ export async function createTask(
     });
   }
   return docRef.id;
+}
+
+/** Link imported tasks to their parents without shifting any dates (CSV import). */
+export async function setTaskDependencies(links: { taskId: string; dependency: TaskDependency }[]) {
+  const db = getFirestoreDb();
+  for (let i = 0; i < links.length; i += FIRESTORE_BATCH_LIMIT) {
+    const batch = writeBatch(db);
+    for (const { taskId, dependency } of links.slice(i, i + FIRESTORE_BATCH_LIMIT)) {
+      batch.update(doc(db, "tasks", taskId), { dependency, updatedAt: serverTimestamp() });
+    }
+    await batch.commit();
+  }
 }
 
 export async function updateTaskDates(
@@ -447,6 +460,31 @@ export async function updateTask(
   for (const [key, value] of Object.entries(fields)) {
     if (value !== undefined) patch[key] = value;
   }
+
+  // Dates moved on a dependent task: re-measure its offset from the parent, or the
+  // next cascade from the parent would snap it back to the old position.
+  const datesChanged = fields.startDate !== undefined || fields.dueDate !== undefined;
+  if (datesChanged && fields.dependency === undefined) {
+    const snap = await getDoc(taskRef);
+    const current = snap.exists() ? snap.data() : undefined;
+    const dep = current?.dependency as TaskDependency | undefined;
+    if (current && dep) {
+      const parentSnap = await getDoc(doc(db, "tasks", dep.dependsOnTaskId));
+      if (parentSnap.exists()) {
+        const p = parentSnap.data();
+        const offsetDays = dependencyOffsetFor(
+          dep.type,
+          { startDate: p.startDate, dueDate: p.dueDate },
+          {
+            startDate: fields.startDate !== undefined ? fields.startDate : current.startDate,
+            dueDate: fields.dueDate !== undefined ? fields.dueDate : current.dueDate,
+          },
+        );
+        if (offsetDays !== undefined) patch.dependency = { ...dep, offsetDays };
+      }
+    }
+  }
+
   await updateDoc(taskRef, patch);
 
   const knownProjectId = hint?.projectId;
@@ -459,6 +497,26 @@ export async function updateTask(
       if (pid) void recomputeAndApplyDependentTasks(db, pid, taskId);
     });
   }
+}
+
+/**
+ * Offset that places `child` where it is relative to `parent` for this dependency type.
+ * Uses the same start/end rules as computeDependentDates (start falls back to due).
+ */
+function dependencyOffsetFor(
+  type: TaskDependency["type"],
+  parent: { startDate?: string; dueDate?: string },
+  child: { startDate?: string; dueDate?: string },
+): number | undefined {
+  const parentEnd = parent.dueDate;
+  const parentStart = parent.startDate || parent.dueDate;
+  const childEnd = child.dueDate;
+  const childStart = child.startDate || child.dueDate;
+  if (!parentEnd || !parentStart || !childEnd || !childStart) return undefined;
+  if (type === "FS") return differenceInDays(childStart.slice(0, 10), parentEnd.slice(0, 10));
+  if (type === "SS") return differenceInDays(childStart.slice(0, 10), parentStart.slice(0, 10));
+  if (type === "FF") return differenceInDays(childEnd.slice(0, 10), parentEnd.slice(0, 10));
+  return undefined;
 }
 
 function differenceInDays(a: string, b: string): number {
@@ -522,15 +580,21 @@ async function recomputeAndApplyDependentTasks(
 export async function deleteTask(
   taskId: string,
   actor?: { userId: string; userEmail: string },
-  hint?: { projectId?: string; taskTitle?: string; projectName?: string },
+  hint?: { projectId?: string; taskTitle?: string; projectName?: string; task?: ProjectTask },
 ) {
   const db = getFirestoreDb();
   const taskRef = doc(db, "tasks", taskId);
 
   await deleteDoc(taskRef);
 
-  if (actor) {
-    void logChange({
+  // Not awaited: unlink dependents, then log a snapshot that History can restore from.
+  void (async () => {
+    const knownProjectId = hint?.projectId;
+    const unlinked = knownProjectId
+      ? await cleanupDependentTasksAfterDelete(db, knownProjectId, taskId)
+      : [];
+    if (!actor) return;
+    await logChange({
       userId: actor.userId,
       userEmail: actor.userEmail,
       action: "delete_tasks",
@@ -538,22 +602,18 @@ export async function deleteTask(
       entityId: taskId,
       projectName: hint?.projectName,
       description: `Deleted task "${hint?.taskTitle ?? "task"}"`,
-      before: null,
+      before: hint?.task ? { tasks: [{ ...hint.task }], unlinkedDependents: unlinked } : null,
       after: null,
     });
-  }
-
-  const knownProjectId = hint?.projectId;
-  if (knownProjectId) {
-    void cleanupDependentTasksAfterDelete(db, knownProjectId, taskId);
-  }
+  })();
 }
 
+/** Clears links to a deleted task; returns what was cleared so a revert can put it back. */
 async function cleanupDependentTasksAfterDelete(
   db: ReturnType<typeof getFirestoreDb>,
   projectId: string,
   deletedTaskId: string,
-) {
+): Promise<{ id: string; dependency: TaskDependency }[]> {
   try {
     const tasksQuery = query(tasksCollectionRef(), where("projectId", "==", projectId));
     const snap = await getDocs(tasksQuery);
@@ -568,8 +628,10 @@ async function cleanupDependentTasksAfterDelete(
       }
       await batch.commit();
     }
+    return affected.map((d) => ({ id: d.id, dependency: d.data().dependency as TaskDependency }));
   } catch (e) {
     console.error("[deleteTask] dependent cleanup failed:", e);
+    return [];
   }
 }
 
@@ -958,6 +1020,10 @@ export async function revertChange(entry: ChangelogEntry, actor: { userId: strin
       if (!entry.before || !entry.entityId) throw new Error("Missing data to revert");
       const ref = doc(db, "tasks", entry.entityId);
       await updateDoc(ref, { ...entry.before, updatedAt: serverTimestamp() });
+      // Move dependents back along with the restored dates.
+      const restored = await getDoc(ref);
+      const pid = restored.exists() ? (restored.data().projectId as string | undefined) : undefined;
+      if (pid) await recomputeAndApplyDependentTasks(db, pid, entry.entityId);
       break;
     }
     case "delete_project": {
@@ -983,16 +1049,30 @@ export async function revertChange(entry: ChangelogEntry, actor: { userId: strin
       break;
     }
     case "delete_tasks": {
-      if (!entry.before) throw new Error("No snapshot to restore");
+      if (!entry.before) {
+        throw new Error("This deletion was logged before snapshots were saved, so it can't be restored.");
+      }
       const tasksArr = Array.isArray(entry.before)
         ? (entry.before as unknown as Record<string, unknown>[])
         : ((entry.before.tasks as Record<string, unknown>[] | undefined) ?? []);
+      const unlinked = Array.isArray(entry.before)
+        ? []
+        : ((entry.before.unlinkedDependents as { id: string; dependency: TaskDependency }[] | undefined) ?? []);
+      // Only re-link dependents that still exist and have not been linked elsewhere since.
+      const relink: { id: string; dependency: TaskDependency }[] = [];
+      for (const u of unlinked) {
+        const snap = await getDoc(doc(db, "tasks", u.id));
+        if (snap.exists() && !snap.data().dependency) relink.push(u);
+      }
       const batch = writeBatch(db);
       for (const task of tasksArr) {
         const { id: taskId, updatedAt, ...taskData } = task;
         void updatedAt;
         const ref = taskId ? doc(db, "tasks", taskId as string) : doc(tasksCollectionRef());
         batch.set(ref, { ...taskData, updatedAt: serverTimestamp() });
+      }
+      for (const u of relink) {
+        batch.update(doc(db, "tasks", u.id), { dependency: u.dependency, updatedAt: serverTimestamp() });
       }
       await batch.commit();
       break;

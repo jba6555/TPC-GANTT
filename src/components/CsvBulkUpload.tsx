@@ -1,132 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import type { BulkImportCsvRow, MilestoneImportance, TaskType } from "@/types/scheduler";
-
-function parseTaskTypeCell(raw: string | undefined): TaskType | undefined {
-  if (!raw?.trim()) return undefined;
-  const t = raw.trim().toLowerCase();
-  if (t === "milestone" || t === "m") return "milestone";
-  if (t === "task" || t === "t") return "task";
-  throw new Error(`Invalid task_type "${raw.trim()}". Use milestone or task.`);
-}
+import type { BulkImportCsvRow } from "@/types/scheduler";
+import { parseCsvRows } from "@/lib/csvImport";
 
 interface CsvBulkUploadProps {
   onBulkUpload: (rows: BulkImportCsvRow[]) => Promise<{ createdProjects: number; createdTasks: number }>;
-}
-
-/** Undo the export's formula guard: `'=foo` was written for a cell whose text is `=foo`. */
-function unguardCell(raw: string) {
-  const v = raw.trim();
-  return /^'[=+\-@\t\r]/.test(v) ? v.slice(1) : v;
-}
-
-function parseCsvLine(line: string) {
-  const cells: string[] = [];
-  let value = "";
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        value += '"';
-        i += 1;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (ch === "," && !inQuotes) {
-      cells.push(unguardCell(value));
-      value = "";
-    } else {
-      value += ch;
-    }
-  }
-  cells.push(unguardCell(value));
-  return cells;
-}
-
-function normalizeHeader(text: string) {
-  return text.trim().toLowerCase().replace(/[\s-]+/g, "_");
-}
-
-function parseCsvRows(csvText: string) {
-  const lines = csvText
-    .replace(/\r/g, "")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
-  if (lines.length < 2) {
-    throw new Error("CSV must include a header row and at least one data row.");
-  }
-
-  const headerCells = parseCsvLine(lines[0]).map(normalizeHeader);
-  const getIndex = (...aliases: string[]) =>
-    headerCells.findIndex((header) => aliases.includes(header));
-
-  const projectNameIdx = getIndex("project_name", "project", "name");
-  const addressIdx = getIndex("address");
-  const contractStartIdx = getIndex("contract_start", "start_contract");
-  const contractEndIdx = getIndex("contract_end", "end_contract");
-  const taskTitleIdx = getIndex("task_title", "task", "title");
-  const taskTypeIdx = getIndex("task_type", "type");
-  const taskStartIdx = getIndex("task_start", "task_start_date", "start_date");
-  const taskDueIdx = getIndex("task_due", "task_due_date", "due_date");
-  const notesIdx = getIndex("task_notes", "notes");
-  const assignedIdx = getIndex("assigned_to", "assigned");
-  const milestoneImportanceIdx = getIndex("milestone_importance", "milestone_type");
-
-  if (projectNameIdx < 0) {
-    throw new Error("CSV is missing required column: project_name");
-  }
-
-  const rows: BulkImportCsvRow[] = [];
-  for (let i = 1; i < lines.length; i += 1) {
-    const cells = parseCsvLine(lines[i]);
-    const projectName = cells[projectNameIdx]?.trim() ?? "";
-    if (!projectName) {
-      throw new Error(`Row ${i + 1}: project_name is required.`);
-    }
-
-    const taskTitle = taskTitleIdx >= 0 ? cells[taskTitleIdx]?.trim() || undefined : undefined;
-    const taskType =
-      taskTypeIdx >= 0 ? parseTaskTypeCell(cells[taskTypeIdx]) : undefined;
-    const taskStartDate = taskStartIdx >= 0 ? cells[taskStartIdx]?.trim() || undefined : undefined;
-    const taskDueDate = taskDueIdx >= 0 ? cells[taskDueIdx]?.trim() || undefined : undefined;
-    if (taskTitle && !taskStartDate && !taskDueDate) {
-      throw new Error(`Row ${i + 1}: task row needs task_start and/or task_due date.`);
-    }
-    if (taskStartDate && taskDueDate && taskStartDate > taskDueDate) {
-      throw new Error(`Row ${i + 1}: task_start must be on or before task_due.`);
-    }
-
-    let milestoneImportance: MilestoneImportance | undefined;
-    const rawImportance =
-      milestoneImportanceIdx >= 0 ? cells[milestoneImportanceIdx]?.trim().toLowerCase() || undefined : undefined;
-    if (rawImportance) {
-      if (rawImportance === "major" || rawImportance === "minor") {
-        milestoneImportance = rawImportance;
-      } else {
-        throw new Error(`Row ${i + 1}: milestone_importance must be "major" or "minor" when provided.`);
-      }
-    }
-
-    rows.push({
-      projectName,
-      address: addressIdx >= 0 ? cells[addressIdx]?.trim() || undefined : undefined,
-      contractStart: contractStartIdx >= 0 ? cells[contractStartIdx]?.trim() || undefined : undefined,
-      contractEnd: contractEndIdx >= 0 ? cells[contractEndIdx]?.trim() || undefined : undefined,
-      taskTitle,
-      taskType,
-      taskStartDate,
-      taskDueDate,
-      taskNotes: notesIdx >= 0 ? cells[notesIdx]?.trim() || undefined : undefined,
-      assignedTo: assignedIdx >= 0 && cells[assignedIdx]?.trim()
-        ? cells[assignedIdx].trim().split(",").map((s) => s.trim()).filter(Boolean)
-        : undefined,
-      milestoneImportance,
-    });
-  }
-  return rows;
 }
 
 export default function CsvBulkUpload({ onBulkUpload }: CsvBulkUploadProps) {
@@ -174,7 +53,10 @@ export default function CsvBulkUpload({ onBulkUpload }: CsvBulkUploadProps) {
                 <p className="text-xs text-zinc-500">
                   Project: address, contract_start, contract_end. Task (when task_title is set): task_type
                   (milestone or task; defaults to task), task_start, task_due (milestones can use task_due
-                  only), task_notes, assigned_to (matches Assign labels in the app).
+                  only), task_notes, assigned_to (matches Assign labels in the app), milestone_importance
+                  (major or minor), status (not_started, in_progress or complete). Dependencies: depends_on
+                  (title of another task in the same project), dependency_type (FS, SS or FF; defaults to FS),
+                  dependency_offset_days. A backup CSV from this app can be re-imported as-is.
                 </p>
               </div>
               <button
@@ -191,7 +73,8 @@ export default function CsvBulkUpload({ onBulkUpload }: CsvBulkUploadProps) {
               accept=".csv,text/csv"
               disabled={uploading}
               onChange={(e) => {
-                const file = e.target.files?.[0];
+                const input = e.currentTarget;
+                const file = input.files?.[0];
                 if (!file) return;
                 setUploadError(null);
                 setUploadResult(null);
@@ -215,7 +98,8 @@ export default function CsvBulkUpload({ onBulkUpload }: CsvBulkUploadProps) {
                   })
                   .finally(() => {
                     setUploading(false);
-                    e.currentTarget.value = "";
+                    // Clear so choosing the same file again fires onChange.
+                    input.value = "";
                   });
               }}
               className="w-full rounded border border-zinc-200 p-2 text-sm"
