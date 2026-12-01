@@ -1,14 +1,68 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Activity/history log (timeline edits write here). If production rules list only
-    // projects/tasks, add this block there too or keep the catch-all below.
-    match /changelog/{entryId} {
-      allow read, write: if request.auth != null;
+
+    // ---- Access control -------------------------------------------------
+    // Only Google accounts on the allowlist may read or write app data.
+    // Owners are hard-coded here (keep in sync with BUILTIN_ALLOWED_USER_EMAILS
+    // in src/lib/allowedUsers.ts) and are the only accounts that can edit the list.
+    // Everyone else must appear in settings/allowedUsers.emails (stored lowercase).
+
+    function signedInVerified() {
+      return request.auth != null
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
     }
 
-    match /{document=**} {
-      allow read, write: if request.auth != null;
+    function userEmail() {
+      return request.auth.token.email.lower();
     }
+
+    function isOwner() {
+      return signedInVerified() && userEmail() in ['josh@theprimecompany.com'];
+    }
+
+    function allowedUsersPath() {
+      return /databases/$(database)/documents/settings/allowedUsers;
+    }
+
+    function isAllowed() {
+      return isOwner() || (
+        signedInVerified()
+        && exists(allowedUsersPath())
+        && get(allowedUsersPath()).data.emails is list
+        && userEmail() in get(allowedUsersPath()).data.emails
+      );
+    }
+
+    // ---- App data ---------------------------------------------------------
+
+    match /projects/{projectId} {
+      allow read, write: if isAllowed();
+    }
+
+    match /tasks/{taskId} {
+      allow read, write: if isAllowed();
+    }
+
+    // History log: entries are append-only and must be attributed to the writer.
+    match /changelog/{entryId} {
+      allow read: if isAllowed();
+      allow create: if isAllowed() && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // The allowlist itself: readable by allowed users, editable by owners only.
+    match /settings/allowedUsers {
+      allow read: if isAllowed();
+      allow write: if isOwner();
+    }
+
+    // Other shared settings (assignedOptions, calendarInbox).
+    match /settings/{settingId} {
+      allow read, write: if isAllowed() && settingId != 'allowedUsers';
+    }
+
+    // Anything not listed above is denied by default.
   }
 }

@@ -15,6 +15,12 @@ interface CsvBulkUploadProps {
   onBulkUpload: (rows: BulkImportCsvRow[]) => Promise<{ createdProjects: number; createdTasks: number }>;
 }
 
+/** Undo the export's formula guard: `'=foo` was written for a cell whose text is `=foo`. */
+function unguardCell(raw: string) {
+  const v = raw.trim();
+  return /^'[=+\-@\t\r]/.test(v) ? v.slice(1) : v;
+}
+
 function parseCsvLine(line: string) {
   const cells: string[] = [];
   let value = "";
@@ -29,13 +35,13 @@ function parseCsvLine(line: string) {
         inQuotes = !inQuotes;
       }
     } else if (ch === "," && !inQuotes) {
-      cells.push(value.trim());
+      cells.push(unguardCell(value));
       value = "";
     } else {
       value += ch;
     }
   }
-  cells.push(value.trim());
+  cells.push(unguardCell(value));
   return cells;
 }
 

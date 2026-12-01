@@ -10,7 +10,7 @@ import HistoryLog from "@/components/HistoryLog";
 import AssignedToManager from "@/components/AssignedToManager";
 import UserManager from "@/components/UserManager";
 import CsvBulkUpload from "@/components/CsvBulkUpload";
-import { isEmailAllowlisted, isEmailAllowlistedWithoutFirestore, isUserAllowlistEnforced } from "@/lib/allowedUsers";
+import { isEmailAllowlisted, isEmailAllowlistedWithoutFirestore, isPermissionDeniedError } from "@/lib/allowedUsers";
 import {
   createProject,
   createTask,
@@ -348,8 +348,13 @@ export default function Home() {
         setAllowedUserEmails(emails);
         setAllowedUsersReady(true);
       },
-      () => {
-        setAllowedUsersLoadError(true);
+      (err) => {
+        // Firestore rules deny reading the list to accounts that are not on it.
+        if (isPermissionDeniedError(err)) {
+          setAllowedUserEmails([]);
+        } else {
+          setAllowedUsersLoadError(true);
+        }
         setAllowedUsersReady(true);
       },
     );
@@ -358,8 +363,7 @@ export default function Home() {
 
   useEffect(() => {
     if (!authReady || !userId || !userEmail) return;
-    if (!isUserAllowlistEnforced()) return;
-    // Builtin / admin env overrides never need the Firestore allowlist document.
+    // Owners never need the Firestore allowlist document.
     if (isEmailAllowlistedWithoutFirestore(userEmail)) return;
     if (!allowedUsersReady) return;
     if (isEmailAllowlisted(userEmail, allowedUserEmails)) return;
@@ -381,7 +385,7 @@ export default function Home() {
   useAutoBackup(projects, allTasks, changelog, authReady);
 
   const { pendingEvents, isLoading: calendarLoading, dismissEvent, refetch: refetchCalendar } =
-    useCalendarInbox(allTasks);
+    useCalendarInbox(allTasks, authReady ? userId : "");
 
   // Auto-open the inbox once per session when pending events arrive
   useEffect(() => {
@@ -693,7 +697,6 @@ export default function Home() {
   }
 
   const allowlistGatePending =
-    isUserAllowlistEnforced() &&
     !isEmailAllowlistedWithoutFirestore(userEmail) &&
     !allowedUsersReady;
 

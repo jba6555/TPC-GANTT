@@ -1,7 +1,12 @@
 import type { Project, ProjectTask } from "@/types/scheduler";
 
+/** Cells starting with these are run as formulas by Excel / Sheets. */
+const FORMULA_TRIGGER = /^[=+\-@\t\r]/;
+
 function escapeCsvCell(value: string | undefined | null): string {
-  const str = value ?? "";
+  let str = value ?? "";
+  // Prefix a single quote so spreadsheet apps show the text instead of running it.
+  if (FORMULA_TRIGGER.test(str)) str = "'" + str;
   if (str.includes(",") || str.includes('"') || str.includes("\n") || str.includes("\r")) {
     return '"' + str.replace(/"/g, '""') + '"';
   }

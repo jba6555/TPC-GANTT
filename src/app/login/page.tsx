@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { User } from "firebase/auth";
 import { loginWithGoogle, logout, subscribeToAuth, waitForRedirectAndAuthReady } from "@/lib/auth";
-import { isEmailAllowlisted, isEmailAllowlistedWithoutFirestore, isUserAllowlistEnforced } from "@/lib/allowedUsers";
+import { isEmailAllowlisted, isEmailAllowlistedWithoutFirestore, isPermissionDeniedError } from "@/lib/allowedUsers";
 import { subscribeToAllowedUsers } from "@/lib/db";
 import { getFirebaseAuth } from "@/lib/firebase";
 
@@ -140,8 +140,13 @@ export default function LoginPage() {
         setAllowedEmails(emails);
         setAllowedReady(true);
       },
-      () => {
-        setAllowedUsersLoadError(true);
+      (err) => {
+        // Firestore rules deny reading the list to accounts that are not on it.
+        if (isPermissionDeniedError(err)) {
+          setAllowedEmails([]);
+        } else {
+          setAllowedUsersLoadError(true);
+        }
         setAllowedReady(true);
       },
     );
@@ -150,10 +155,6 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (!authUser) return;
-    if (!isUserAllowlistEnforced()) {
-      router.replace("/");
-      return;
-    }
     if (isEmailAllowlistedWithoutFirestore(authUser.email)) {
       router.replace("/");
       return;

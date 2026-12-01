@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { isBuiltinAllowedUserEmail, isUserAllowlistEnforced } from "@/lib/allowedUsers";
+import { isBuiltinAllowedUserEmail } from "@/lib/allowedUsers";
 
 interface UserManagerProps {
   emails: string[];
@@ -95,30 +95,25 @@ export default function UserManager({ emails, onSave, currentUserEmail }: UserMa
 
   const currentNorm = currentUserEmail ? normalizeEmail(currentUserEmail) : "";
 
-  const enforcementOn = isUserAllowlistEnforced();
+  const canEdit = Boolean(currentUserEmail && isBuiltinAllowedUserEmail(currentUserEmail));
 
   return (
     <div className="space-y-4">
-      {!enforcementOn && (
+      <p className="text-xs leading-relaxed text-zinc-600">
+        Only the Google accounts listed here can sign in and see projects. Each entry must match the{" "}
+        <strong className="font-medium text-zinc-800">Google account email</strong> someone uses to sign in.
+        Built-in accounts are always allowed and are the only ones that can change this list.
+      </p>
+      {!canEdit && (
         <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-          User restrictions are <strong className="font-medium">off</strong> until you set{" "}
-          <code className="rounded bg-amber-100 px-1">NEXT_PUBLIC_USER_ALLOWLIST_ENABLED=true</code> in Vercel (or{" "}
-          <code className="rounded bg-amber-100 px-1">.env.local</code>
-          ). The list below is saved for when you turn that on.
+          You can view this list, but only an owner account can change it.
         </p>
       )}
-      <p className="text-xs leading-relaxed text-zinc-600">
-        Each entry must match the <strong className="font-medium text-zinc-800">Google account email</strong> someone
-        uses to sign in. When enforcement is on and this list is <strong className="font-medium text-zinc-800">empty</strong>, any Google
-        account can use the app. When enforcement is on and you add one or more emails, <strong className="font-medium text-zinc-800">only</strong>{" "}
-        those accounts can load projects and the timeline. Saving a non-empty list automatically includes your
-        current sign-in email so you do not lock yourself out.
-      </p>
 
       <div className="space-y-2">
         {draft.length === 0 ? (
           <p className="rounded-lg border border-dashed border-zinc-200 bg-zinc-50 px-3 py-4 text-center text-sm text-zinc-500">
-            No restrictions — all Google sign-ins are allowed.
+            No users yet.
           </p>
         ) : (
           draft.map((email, i) => {
@@ -138,7 +133,7 @@ export default function UserManager({ emails, onSave, currentUserEmail }: UserMa
                     <span className="ml-2 text-xs font-normal text-zinc-500">(built-in)</span>
                   ) : null}
                 </span>
-                {isBuiltin ? (
+                {isBuiltin || !canEdit ? (
                   <span className="shrink-0 text-[10px] text-zinc-400" title="Required account">
                     —
                   </span>
@@ -160,6 +155,8 @@ export default function UserManager({ emails, onSave, currentUserEmail }: UserMa
         )}
       </div>
 
+      {canEdit && (
+      <>
       <div className="rounded-lg border border-dashed border-zinc-300 bg-white p-3">
         <p className="mb-2 text-xs font-semibold text-zinc-700">Add Google account email</p>
         <div className="flex gap-2">
@@ -198,6 +195,8 @@ export default function UserManager({ emails, onSave, currentUserEmail }: UserMa
       >
         {saving ? "Saving..." : "Save users"}
       </button>
+      </>
+      )}
     </div>
   );
 }

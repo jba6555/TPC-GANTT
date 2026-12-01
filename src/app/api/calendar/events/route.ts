@@ -1,11 +1,12 @@
 import dayjs from "dayjs";
 import { NextResponse } from "next/server";
 import { getCalendarClient } from "@/lib/server/googleCalendarServer";
+import { requireAllowedUser } from "@/lib/server/requireAllowedUser";
 import type { CalendarEvent } from "@/types/scheduler";
 
 export const runtime = "nodejs";
 
-export async function GET() {
+export async function GET(request: Request) {
   const calendarId = process.env.GOOGLE_CALENDAR_ID?.trim();
   if (!calendarId) {
     return NextResponse.json({ ok: true, events: [] });
@@ -14,6 +15,16 @@ export async function GET() {
   const client = getCalendarClient();
   if (!client) {
     return NextResponse.json({ ok: true, events: [] });
+  }
+
+  try {
+    const access = await requireAllowedUser(request);
+    if (!access.ok) {
+      return NextResponse.json({ ok: false, events: [], error: access.message }, { status: access.status });
+    }
+  } catch (err) {
+    console.error("[calendar/events] Access check failed:", err);
+    return NextResponse.json({ ok: false, events: [], error: "Could not verify access" }, { status: 500 });
   }
 
   try {
