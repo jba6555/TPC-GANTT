@@ -63,6 +63,12 @@ service cloud.firestore {
       allow read, write: if isAllowed() && settingId != 'allowedUsers';
     }
 
+    // Personal preferences (e.g. each person's own milestone stars): only the
+    // signed-in owner of the doc may read or write it.
+    match /userPrefs/{uid} {
+      allow read, write: if isAllowed() && request.auth.uid == uid;
+    }
+
     // Anything not listed above is denied by default.
   }
 }

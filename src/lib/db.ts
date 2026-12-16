@@ -22,6 +22,7 @@ import type {
   AssignedOption,
   ChangeAction,
   ChangelogEntry,
+  MilestoneImportance,
   Project,
   ProjectInput,
   ProjectTask,
@@ -808,6 +809,38 @@ export async function saveAssignedOptions(options: AssignedOption[]) {
   const db = getFirestoreDb();
   const docRef = doc(db, "settings", "assignedOptions");
   await setDoc(docRef, { options }, { merge: false });
+}
+
+// ---------------------------------------------------------------------------
+// Personal milestone stars: userPrefs/{uid} { milestoneImportance: { [taskId]: "major" | "minor" } }
+// Each signed-in person keeps their own choice per task; tasks without one fall
+// back to the shared task.milestoneImportance.
+// ---------------------------------------------------------------------------
+
+export function subscribeToMyMilestoneStars(
+  uid: string,
+  callback: (stars: Record<string, MilestoneImportance>) => void,
+) {
+  const db = getFirestoreDb();
+  return onSnapshot(
+    doc(db, "userPrefs", uid),
+    (snap) => {
+      const raw = snap.exists() ? (snap.data().milestoneImportance as Record<string, unknown> | undefined) : undefined;
+      const stars: Record<string, MilestoneImportance> = {};
+      for (const [taskId, value] of Object.entries(raw ?? {})) {
+        if (value === "major" || value === "minor") stars[taskId] = value;
+      }
+      callback(stars);
+    },
+    (error) => {
+      console.error("[Firestore] userPrefs listener:", error);
+    },
+  );
+}
+
+export async function setMyMilestoneStar(uid: string, taskId: string, importance: MilestoneImportance) {
+  const db = getFirestoreDb();
+  await setDoc(doc(db, "userPrefs", uid), { milestoneImportance: { [taskId]: importance } }, { merge: true });
 }
 
 // ---------------------------------------------------------------------------

@@ -972,7 +972,7 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
                           />
                           <span className="flex items-center gap-1 text-xs font-medium text-amber-800">
                             <span className="text-[11px]">★</span>
-                            Major Milestones
+                            Following
                           </span>
                         </label>
                         <div className="my-0.5 border-t border-zinc-100" />
@@ -1137,7 +1137,7 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
                           ? "border-amber-500/40 bg-amber-500/[0.13] text-amber-600 hover:bg-amber-500/[0.2]"
                           : "border-zinc-400/30 bg-zinc-400/[0.08] text-zinc-500 hover:bg-zinc-400/[0.14]"
                       }`}
-                      title={showMajorOnlyGlobal || majorOnlyProjects.has(project.id) ? "Showing major milestones only – click to show all" : "Show only major milestones"}
+                      title={showMajorOnlyGlobal || majorOnlyProjects.has(project.id) ? "Showing only what you follow – click to show all" : "Show only what you follow"}
                       aria-pressed={showMajorOnlyGlobal || majorOnlyProjects.has(project.id)}
                     >
                       ★
@@ -1210,15 +1210,15 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
                         {/* Star: its own button — no nesting, no stopPropagation needed */}
                         <button
                           type="button"
-                          aria-label={isMajorMilestone(task) ? "Major milestone – click to make minor" : "Minor milestone – click to make major"}
-                          title={isMajorMilestone(task) ? "Major milestone – click to make minor" : "Minor milestone – click to make major"}
+                          aria-label={isMajorMilestone(task) ? "Following – click to unfollow" : "Not following – click to follow"}
+                          title={isMajorMilestone(task) ? "Following – click to unfollow" : "Not following – click to follow"}
                           className={`flex shrink-0 cursor-pointer items-center justify-center px-1.5 py-1 text-[8px] leading-none transition-opacity hover:opacity-60 ${isMajorMilestone(task) ? "text-amber-400" : "text-zinc-300"}`}
                           onClick={() => {
                             const next: MilestoneImportance = isMajorMilestone(task) ? "minor" : "major";
                             if (onToggleMilestone) {
                               void onToggleMilestone(task.id, next).catch((err: unknown) => {
                                 const msg = err instanceof Error ? err.message : String(err);
-                                window.alert(`Could not update milestone: ${msg}`);
+                                window.alert(`Could not update Following: ${msg}`);
                               });
                             } else {
                               void onUpdateTask(task.id, { milestoneImportance: next });
@@ -1646,7 +1646,7 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
               </div>
 
               <div className="space-y-1">
-                <p className="text-xs font-medium text-zinc-700">Milestone type</p>
+                <p className="text-xs font-medium text-zinc-700">Follow</p>
                 <div className="flex flex-wrap gap-3">
                   <label className="inline-flex items-center gap-1.5 text-xs text-zinc-700">
                     <input
@@ -1658,7 +1658,7 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
                         setTaskMilestoneImportance("major");
                       }}
                     />
-                    <span>Major Milestone</span>
+                    <span>Following</span>
                   </label>
                   <label className="inline-flex items-center gap-1.5 text-xs text-zinc-700">
                     <input
@@ -1670,7 +1670,7 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
                         setTaskMilestoneImportance("minor");
                       }}
                     />
-                    <span>Minor Milestone</span>
+                    <span>Not following</span>
                   </label>
                 </div>
               </div>
@@ -1971,7 +1971,7 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
                 />
               </div>
               <div className="space-y-1">
-                <p className="text-xs font-medium text-zinc-700">Milestone type</p>
+                <p className="text-xs font-medium text-zinc-700">Follow</p>
                 <div className="flex flex-wrap gap-3">
                   <label className="inline-flex items-center gap-1.5 text-xs text-zinc-700">
                     <input
@@ -1983,7 +1983,7 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
                         setEditMilestoneImportance("major");
                       }}
                     />
-                    <span>Major Milestone</span>
+                    <span>Following</span>
                   </label>
                   <label className="inline-flex items-center gap-1.5 text-xs text-zinc-700">
                     <input
@@ -1995,7 +1995,7 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
                         setEditMilestoneImportance("minor");
                       }}
                     />
-                    <span>Minor Milestone</span>
+                    <span>Not following</span>
                   </label>
                 </div>
               </div>

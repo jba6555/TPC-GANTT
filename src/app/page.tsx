@@ -21,7 +21,9 @@ import {
   revertChange,
   saveAllowedUsers,
   saveAssignedOptions,
+  setMyMilestoneStar,
   setTaskDependencies,
+  subscribeToMyMilestoneStars,
   subscribeToProjects,
   subscribeToAllTasks,
   probeFirestoreServerRead,
@@ -40,6 +42,7 @@ import type {
   ProjectInput,
   ProjectTask,
   AssignedTo,
+  MilestoneImportance,
   TaskDependency,
   TaskType,
 } from "@/types/scheduler";
@@ -58,6 +61,8 @@ export default function Home() {
   const [userEmail, setUserEmail] = useState<string>("");
   const [projects, setProjects] = useState<Project[]>([]);
   const [allTasks, setAllTasks] = useState<ProjectTask[]>([]);
+  /** This user's own major/minor choice per task id (userPrefs/{uid}). */
+  const [myStars, setMyStars] = useState<Record<string, MilestoneImportance>>({});
   const [historyOpen, setHistoryOpen] = useState(false);
   const [assignedToOpen, setAssignedToOpen] = useState(false);
   const [usersOpen, setUsersOpen] = useState(false);
@@ -337,6 +342,24 @@ export default function Home() {
   }, [authReady, userId]);
 
   useEffect(() => {
+    if (!authReady || !userId) return;
+    const unsubscribe = subscribeToMyMilestoneStars(userId, setMyStars);
+    return () => {
+      unsubscribe();
+      setMyStars({});
+    };
+  }, [authReady, userId]);
+
+  // Tasks as this user sees them: their own star choice wins over the shared default.
+  const tasksWithMyStars = useMemo(
+    () =>
+      allTasks.map((t) =>
+        myStars[t.id] && myStars[t.id] !== t.milestoneImportance ? { ...t, milestoneImportance: myStars[t.id] } : t,
+      ),
+    [allTasks, myStars],
+  );
+
+  useEffect(() => {
     if (!authReady || !userId) {
       setAllowedUserEmails([]);
       setAllowedUsersReady(false);
@@ -546,7 +569,16 @@ export default function Home() {
       Pick<ProjectTask, "title" | "startDate" | "dueDate" | "notes" | "assignedTo" | "status" | "milestoneImportance">
     >,
   ) {
-    // Optimistic update so the star reflects the change immediately.
+    // Star choice is personal: save it to this user's prefs, not the shared task.
+    const { milestoneImportance, ...taskFields } = fields;
+    if (milestoneImportance) {
+      const current = myStars[taskId] ?? allTasks.find((x) => x.id === taskId)?.milestoneImportance ?? "major";
+      if (milestoneImportance !== current) await handleToggleMilestone(taskId, milestoneImportance);
+    }
+    fields = taskFields;
+    if (Object.keys(fields).length === 0) return;
+
+    // Optimistic update so the edit shows immediately.
     setAllTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, ...fields } : t)));
 
     const t = allTasks.find((x) => x.id === taskId);
@@ -570,7 +602,6 @@ export default function Home() {
             notes: t.notes,
             assignedTo: t.assignedTo,
             status: t.status,
-            milestoneImportance: t.milestoneImportance,
           },
           after: { ...fields },
         });
@@ -582,20 +613,21 @@ export default function Home() {
     await updateTask(taskId, fields, undefined, { projectId: t?.projectId });
   }
 
-  async function handleToggleMilestone(taskId: string, importance: import("@/types/scheduler").MilestoneImportance) {
+  /** Sets this user's own star for a task; other people's view is unchanged. */
+  async function handleToggleMilestone(taskId: string, importance: MilestoneImportance) {
+    const previous = myStars[taskId];
     // Optimistic update — show change immediately before Firestore round-trip.
-    setAllTasks((prev) =>
-      prev.map((t) => (t.id === taskId ? { ...t, milestoneImportance: importance } : t)),
-    );
+    setMyStars((prev) => ({ ...prev, [taskId]: importance }));
     try {
-      await updateTask(taskId, { milestoneImportance: importance });
+      await setMyMilestoneStar(userId, taskId, importance);
     } catch (err) {
       // Revert optimistic update on failure.
-      setAllTasks((prev) =>
-        prev.map((t) =>
-          t.id === taskId ? { ...t, milestoneImportance: importance === "major" ? "minor" : "major" } : t,
-        ),
-      );
+      setMyStars((prev) => {
+        const next = { ...prev };
+        if (previous) next[taskId] = previous;
+        else delete next[taskId];
+        return next;
+      });
       throw err;
     }
   }
@@ -1014,7 +1046,7 @@ export default function Home() {
 
           <GanttScheduler
             projects={projects}
-            tasks={allTasks}
+            tasks={tasksWithMyStars}
             assignedOptions={assignedOptions}
             onAddProject={handleAddProject}
             onDeleteProject={handleDeleteProject}
