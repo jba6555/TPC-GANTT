@@ -145,6 +145,8 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
   const hasScrolledToToday = useRef(false);
   const scrollFractionRef = useRef<number | null>(null);
   const scrollToTodayRef = useRef(false);
+  /** Horizontal pixel range of the timeline currently on screen; null until first measured. */
+  const [viewWindowPx, setViewWindowPx] = useState<{ left: number; right: number } | null>(null);
 
   const openTaskEditor = useCallback((task: ProjectTask) => {
     setEditSaving(false);
@@ -257,6 +259,31 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
     viewport.addEventListener("scroll", sync, { passive: true });
     return () => viewport.removeEventListener("scroll", sync);
   });
+
+  // Track which slice of the timeline is on screen so rows with nothing in it can be hidden.
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const left = el.scrollLeft;
+      const right = left + el.clientWidth;
+      setViewWindowPx((prev) => (prev && prev.left === left && prev.right === right ? prev : { left, right }));
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(measure);
+    };
+    el.addEventListener("scroll", schedule, { passive: true });
+    const observer = new ResizeObserver(schedule);
+    observer.observe(el);
+    schedule();
+    return () => {
+      el.removeEventListener("scroll", schedule);
+      observer.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, []);
 
   useEffect(() => {
     const el = viewportRef.current;
@@ -838,9 +865,31 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
   const barLabelFontPx = Math.min(11, Math.max(9, Math.round(TASK_BAR_H * 0.72)));
   const timelineWidth = columns.reduce((sum, c) => sum + c.widthPx, 0);
   const MIN_BAR_WIDTH = 6;
+  /** Height of the placeholder shown when no rows are in view. */
+  const EMPTY_VIEW_H = 48;
   /** Resize handles (w-2) + inner horizontal padding (px-1.5) — space available for in-bar date text. */
   const BAR_DATE_INSET_PX = 8 + 8 + 6 + 6;
   const todayPx = dayjs().diff(chartStart, "day") * pxPerDay;
+
+  /** True when the task's bar overlaps the part of the timeline on screen. */
+  function isTaskInView(task: ProjectTask): boolean {
+    if (!viewWindowPx) return true;
+    const start = dayjs(task.startDate || task.dueDate);
+    const due = dayjs(task.dueDate);
+    const left = start.diff(chartStart, "day") * pxPerDay;
+    const width = Math.max(Math.max(due.diff(start, "day") + 1, 1) * pxPerDay, MIN_BAR_WIDTH);
+    return left < viewWindowPx.right && left + width > viewWindowPx.left;
+  }
+
+  // Shared by the label column and the timeline so both stay row-aligned.
+  // Tasks with no bar on screen are hidden; so are projects whose tasks are all
+  // off screen. Projects with no tasks at all stay, so new projects remain reachable.
+  const projectRows = sortedProjects.flatMap((project) => {
+    const projectTasks = getVisibleTasksForProject(project.id);
+    const flatTree = flattenTaskTree(buildTaskTree(projectTasks)).filter((node) => isTaskInView(node.task));
+    if (projectTasks.length > 0 && flatTree.length === 0) return [];
+    return [{ project, flatTree, isCollapsed: collapsedProjects.has(project.id) }];
+  });
 
   return (
     <section className="min-w-0 flex flex-col overflow-hidden rounded-lg border border-zinc-200 bg-white p-3" style={{ maxHeight: "calc(100vh - 140px)" }}>
@@ -1063,11 +1112,7 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
           className="shrink-0 border-r border-zinc-200 bg-white"
           style={{ width: LABEL_WIDTH }}
         >
-          {sortedProjects.map((project) => {
-            const projectTasks = getVisibleTasksForProject(project.id);
-            const tree = buildTaskTree(projectTasks);
-            const flatTree = flattenTaskTree(tree);
-            const isCollapsed = collapsedProjects.has(project.id);
+          {projectRows.map(({ project, flatTree, isCollapsed }) => {
             return (
               <div key={project.id}>
                 <div
@@ -1201,10 +1246,15 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
               </div>
             );
           })}
+          {projectRows.length === 0 && (
+            <div className="flex items-center px-2 text-[11px] text-zinc-400" style={{ height: EMPTY_VIEW_H }}>
+              Nothing scheduled in this part of the timeline.
+            </div>
+          )}
         </div>
 
         <div className="min-w-0 flex-1 overflow-x-scroll" ref={viewportRef}>
-          <div className="relative" style={{ width: timelineWidth }}>
+          <div className="relative" style={{ width: timelineWidth, minHeight: projectRows.length === 0 ? EMPTY_VIEW_H : undefined }}>
             <div
               ref={todayMarkerRef}
               data-today-marker
@@ -1212,11 +1262,7 @@ export default function GanttScheduler({ projects, tasks, assignedOptions, onAdd
               style={{ left: todayPx, top: 0, bottom: 0, width: 2, backgroundColor: "#ef4444" }}
             />
 
-            {sortedProjects.map((project) => {
-              const projectTasks = getVisibleTasksForProject(project.id);
-              const tree = buildTaskTree(projectTasks);
-              const flatTree = flattenTaskTree(tree);
-              const isCollapsed = collapsedProjects.has(project.id);
+            {projectRows.map(({ project, flatTree, isCollapsed }) => {
               return (
                 <div key={project.id}>
                   <div className="border-b border-zinc-200 bg-zinc-50" style={{ height: PROJECT_ROW_H }} />
